@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""
-PiKVM Display Controller (v2.0.0)
-Raspberry Pi Pico W + Pimoroni GFX Pack (128x64 monochrome LCD + 5 buttons)
-
-Features:
-- Verified TLS (SSLContext + DER CA) with NTP clock sync
-- WiFi auto-reconnect and RP2040 hardware watchdog
-- Auto-detected PiKVM switch port count
-- 5-button edge-detected control (Prev / Home / Next / LED ON / LED OFF)
-- Hold B + D to trigger on-demand remote config and OTA check
-- Optional remote config JSON pull, SHA-256 verified OTA with boot rollback,
-  and Uptime Kuma push heartbeats
-
-Requires Pimoroni MicroPython >= v1.25.0.
-Repository: https://github.com/veteranbv/pikvm-display-controller
-"""
+"""Requires Pimoroni MicroPython >= v1.25.0."""
 
 import machine
 import time
@@ -29,7 +14,6 @@ except ImportError:
 
 VERSION = "2.0.0"
 
-# GFX Pack setup (128x64 monochrome LCD)
 gp = GfxPack()
 display = gp.display
 WIDTH, HEIGHT = display.get_bounds()
@@ -100,14 +84,12 @@ def flash_feedback(success=True):
 
 
 def handle_buttons(client, current_port):
-    """Edge-detected button handling. Returns (new_port, trigger_sync)."""
     current_a = gp.switch_pressed(SWITCH_A)
     current_b = gp.switch_pressed(SWITCH_B)
     current_c = gp.switch_pressed(SWITCH_C)
     current_d = gp.switch_pressed(SWITCH_D)
     current_e = gp.switch_pressed(SWITCH_E)
 
-    # Combo: B + D triggers immediate remote config + OTA check
     if current_b and current_d:
         if not (button_states[SWITCH_B] and button_states[SWITCH_D]):
             button_states[SWITCH_B] = True

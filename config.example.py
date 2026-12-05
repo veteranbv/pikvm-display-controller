@@ -25,7 +25,7 @@ PUBLIC_CA_FILE = "ca_public.der"
 # NTP servers (used before verified TLS to set the RP2040 clock)
 NTP_SERVERS = ("time.cloudflare.com", "time.google.com", "pool.ntp.org")
 
-# Optional: Device hostname (max 32 chars, alphanumeric and hyphens only)
+# Optional: Device hostname (max 32 characters)
 HOSTNAME = "pikvm-display"
 
 # Optional: Static IP configuration (set STATIC_IP = None for DHCP)
