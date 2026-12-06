@@ -87,8 +87,10 @@ cp config.example.py src/config.py
 # - Optional: static IP, server IP mapping
 
 # Deploy to Pico using mpremote
-mpremote cp src/config.py :config.py
+mpremote cp src/boot.py :boot.py
+mpremote cp src/pikvm_client.py :pikvm_client.py
 mpremote cp src/main.py :main.py
+mpremote cp src/config.py :config.py
 
 # Disconnect and reconnect USB to auto-start
 ```
