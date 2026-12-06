@@ -176,6 +176,7 @@ class OtaRollbackTest(unittest.TestCase):
         os.rename = _rename
         try:
             client = pikvm_client.PiKVMClient(_Config(), "2.0.0")
+            client.ensure_wifi = lambda: True
             applied = client.check_ota()
         finally:
             os.rename = real_rename
