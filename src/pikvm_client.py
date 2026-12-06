@@ -102,6 +102,15 @@ def _load_ssl_context(verify, ca_file):
     return ctx
 
 
+def _status_code(header_block):
+    line_end = header_block.find(b"\r\n")
+    line = header_block if line_end < 0 else header_block[:line_end]
+    parts = line.decode("utf-8", "ignore").split(" ")
+    if len(parts) < 2:
+        return 0
+    return int(parts[1])
+
+
 class PiKVMClient:
     """Manages WiFi, NTP, verified TLS, PiKVM API, remote config, OTA, and heartbeats."""
 
@@ -271,10 +280,7 @@ class PiKVMClient:
             sep = raw.find(b"\r\n\r\n")
             if sep == -1:
                 return None, None
-            header_line = raw[:raw.find(b"\r\n")].decode("utf-8", "ignore")
-            parts = header_line.split(" ")
-            status = int(parts[1]) if len(parts) >= 2 else 0
-            return status, raw[sep + 4:]
+            return _status_code(raw[:sep]), raw[sep + 4:]
         except Exception as e:
             print("[HTTP]", method, host, path, "error:", e)
             return None, None
@@ -304,7 +310,6 @@ class PiKVMClient:
             ) % (path, host, self.version)
             sock.write(req.encode("utf-8"))
 
-            # Read headers first
             buf = b""
             while b"\r\n\r\n" not in buf:
                 _feed(self.wdt_cb)
@@ -316,9 +321,7 @@ class PiKVMClient:
                     return False
 
             sep = buf.find(b"\r\n\r\n")
-            header_line = buf[:buf.find(b"\r\n")].decode("utf-8", "ignore")
-            parts = header_line.split(" ")
-            status = int(parts[1]) if len(parts) >= 2 else 0
+            status = _status_code(buf[:sep])
             if status != 200:
                 print("[OTA] HTTP", status, "for", url)
                 return False
