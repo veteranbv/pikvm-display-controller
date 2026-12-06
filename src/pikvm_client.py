@@ -507,9 +507,19 @@ class PiKVMClient:
         if not staged:
             return False
 
-        # Mark OTA pending before swapping files so boot.py can roll back on crash
         with open(PENDING_FILE, "w") as f:
             f.write("new")
+
+        staged_names = set(name for name, _ in staged)
+        for name in OTA_ALLOWED_FILES:
+            if name in staged_names:
+                continue
+            stale_bak = name + ".bak"
+            if _exists(stale_bak):
+                try:
+                    os.remove(stale_bak)
+                except OSError:
+                    pass
 
         for name, tmp in staged:
             bak = name + ".bak"
@@ -534,7 +544,13 @@ class PiKVMClient:
 
     @staticmethod
     def mark_healthy():
-        """Clear OTA pending marker once the new firmware completes a healthy poll."""
+        for name in OTA_ALLOWED_FILES:
+            bak = name + ".bak"
+            if _exists(bak):
+                try:
+                    os.remove(bak)
+                except OSError:
+                    pass
         if _exists(PENDING_FILE):
             try:
                 os.remove(PENDING_FILE)
