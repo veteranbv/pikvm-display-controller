@@ -508,7 +508,7 @@ class PiKVMClient:
             return False
 
         with open(PENDING_FILE, "w") as f:
-            f.write("new")
+            f.write("applying")
 
         staged_names = set(name for name, _ in staged)
         for name in OTA_ALLOWED_FILES:
@@ -528,6 +528,9 @@ class PiKVMClient:
             if _exists(name):
                 os.rename(name, bak)
             os.rename(tmp, name)
+
+        with open(PENDING_FILE, "w") as f:
+            f.write("new")
 
         print("[OTA] Applied", target_ver, "- rebooting")
         time.sleep_ms(300)
