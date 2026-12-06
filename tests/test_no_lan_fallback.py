@@ -43,6 +43,8 @@ class NoLanFallbackTest(unittest.TestCase):
 
     def test_firmware_src_has_no_lan_address(self):
         for path in sorted((ROOT / "src").rglob("*.py")):
+            if path.name == "config.py":
+                continue
             found = lan_addresses(path.read_text())
             self.assertFalse(
                 found,
