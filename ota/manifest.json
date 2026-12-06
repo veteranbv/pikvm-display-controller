@@ -1,17 +1,17 @@
 {
-  "version": "2.0.0",
+  "version": "2.0.1",
   "files": {
     "boot.py": {
       "url": "https://raw.githubusercontent.com/veteranbv/pikvm-display-controller/main/src/boot.py",
-      "sha256": "9ba984290768d45d01c51235df8607341cf79ccabdb90315a8e04128d62cc6ef"
+      "sha256": "e18c652f18f35d97191af1b4726cd740961112c6dbcfb1dd6badcb4e22a0f858"
     },
     "pikvm_client.py": {
       "url": "https://raw.githubusercontent.com/veteranbv/pikvm-display-controller/main/src/pikvm_client.py",
-      "sha256": "39dffe58cb8fa2528f73bb67ca42b84ad60667e10be37880eb7cbf4351232713"
+      "sha256": "edf20760658c1efb051b165cb5dd447de086e763f497dcb88e03bc5ba9fb6bdb"
     },
     "main.py": {
       "url": "https://raw.githubusercontent.com/veteranbv/pikvm-display-controller/main/src/main.py",
-      "sha256": "cdff909053c411bcbece32b8b97763f4c0e38fb73ec810642ecd0262c7cf2d67"
+      "sha256": "99a2077deb901ce154138f9eb9c5fa8f219270d8ccbad8f7c00d077541ada9d5"
     }
   }
 }

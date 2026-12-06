@@ -27,7 +27,7 @@ except ImportError:
     print("ERROR: config.py not found. Copy config.example.py to src/config.py")
     raise
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 # GFX Pack setup (128x64 monochrome LCD)
 gp = GfxPack()
