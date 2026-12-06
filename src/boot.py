@@ -23,6 +23,12 @@ def _exists(path):
 def _rollback():
     print("[BOOT] Previous OTA did not become healthy; rolling back")
     for name in MANAGED_FILES:
+        new_file = name + ".new"
+        if _exists(new_file):
+            try:
+                os.remove(new_file)
+            except OSError:
+                pass
         bak = name + ".bak"
         if _exists(bak):
             try:
@@ -47,7 +53,7 @@ def check_ota_state():
     except OSError:
         return
 
-    if state == "booted":
+    if state in ("booted", "applying"):
         _rollback()
     else:
         try:

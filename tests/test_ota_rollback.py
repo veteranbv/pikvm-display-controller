@@ -164,11 +164,11 @@ class OtaRollbackTest(unittest.TestCase):
                 pending = self.tmp / ".ota_pending"
                 if pending.exists():
                     marker = pending.read_text()
-                if marker != "new":
+                if marker != "applying":
                     raise AssertionError(
                         "moved %s -> %s while .ota_pending was %r. "
-                        "Write .ota_pending as 'new' before replacing a live file. "
-                        "75fa1ee relied on that order so boot.py can roll back."
+                        "Write .ota_pending as 'applying' before replacing a live file. "
+                        "boot.py rolls back any interrupted applying state."
                         % (base_src, base_dst, marker)
                     )
             return real_rename(src, dst)
@@ -218,6 +218,22 @@ class OtaRollbackTest(unittest.TestCase):
             "Delete allowlisted .bak files in mark_healthy before removing .ota_pending.",
         )
         self.assertFalse((self.tmp / "pikvm_client.py.bak").exists())
+
+
+    def test_power_cut_during_applying_rolls_back_and_cleans_new_files(self):
+        (self.tmp / "main.py").write_bytes(b"v2-main")
+        (self.tmp / "main.py.bak").write_bytes(b"v1-main")
+        (self.tmp / "pikvm_client.py").write_bytes(b"v1-client")
+        (self.tmp / "pikvm_client.py.new").write_bytes(b"v2-client")
+        (self.tmp / ".ota_pending").write_text("applying")
+
+        boot.check_ota_state()
+
+        self.assertEqual((self.tmp / "main.py").read_bytes(), b"v1-main")
+        self.assertEqual((self.tmp / "pikvm_client.py").read_bytes(), b"v1-client")
+        self.assertFalse((self.tmp / "pikvm_client.py.new").exists())
+        self.assertFalse((self.tmp / "main.py.bak").exists())
+        self.assertFalse((self.tmp / ".ota_pending").exists())
 
 
 if __name__ == "__main__":
