@@ -87,8 +87,10 @@ cp config.example.py src/config.py
 # - Optional: static IP, server IP mapping
 
 # Deploy to Pico using mpremote
-mpremote cp src/config.py :config.py
+mpremote cp src/boot.py :boot.py
+mpremote cp src/pikvm_client.py :pikvm_client.py
 mpremote cp src/main.py :main.py
+mpremote cp src/config.py :config.py
 
 # Disconnect and reconnect USB to auto-start
 ```
@@ -191,19 +193,9 @@ if current_a and not button_states[SWITCH_A]:
 
 ### Network Layer
 
-MicroPython's SSL implementation on Pico W requires blocking sockets, not timeout-based sockets:
+Verified HTTPS is `_load_ssl_context` in `src/pikvm_client.py`. It builds an `ssl.SSLContext`, sets `ssl.CERT_REQUIRED`, and loads the DER CA named by `PIKVM_CA_FILE` or `PUBLIC_CA_FILE`. If verification is on and that file is missing, the function raises `OSError`.
 
-```python
-sock = socket.socket()
-sock.setblocking(True)  # Use blocking, NOT settimeout()
-sock.connect(addr)
-
-# SSL wrap
-sock = ssl.wrap_socket(sock, server_hostname=host)
-sock.setblocking(True)  # Re-apply after SSL wrap
-```
-
-Using `sock.settimeout()` causes ENOMEM (out of memory) errors. Always use `setblocking(True)` for reliable SSL connections.
+`_open_socket` keeps the socket blocking. It calls `setblocking(True)` on the raw socket and again after the TLS wrap. Do not call `settimeout()` on these sockets. On the Pico W that call has exhausted memory during SSL.
 
 ## Debugging
 
