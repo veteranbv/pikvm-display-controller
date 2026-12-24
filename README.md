@@ -292,7 +292,7 @@ MIT
 
 v2.0 requires **Pimoroni MicroPython v1.25.0 or later** and splits the firmware into:
 
-- `src/boot.py` - OTA rollback supervisor (automatically restores `.bak` files if a new release crashes before completing a healthy PiKVM poll).
+- `src/boot.py` - OTA rollback supervisor (restores the `.bak` files if a new release restarts before it completes a healthy PiKVM poll).
 - `src/pikvm_client.py` - Shared WiFi auto-reconnect, NTP sync, verified TLS (`ssl.SSLContext` + DER CA), PiKVM API, remote config pull, SHA-256 OTA, and heartbeat client.
 - `src/main.py` - Display and button UI loop with RP2040 hardware watchdog (`machine.WDT`).
 - `ota/manifest.json` - SHA-256 manifest for pull-based OTA updates.
@@ -320,5 +320,5 @@ mpremote reset
 ### Remote Config & Pull-Based OTA
 
 - **Remote Config (`REMOTE_CONFIG_URL`):** Polls a JSON file (`{"server_ips": {"0": "192.168.1.10"}, "poll_interval_ms": 2000}`) at boot and every 5 minutes, caching to `:remote_config.json`.
-- **Pull OTA (`OTA_MANIFEST_URL`):** Checks `ota/manifest.json` at boot, every 6 hours, or on demand (hold **B + D** on GFX Pack). Downloads only allowlisted Python files, verifies SHA-256 before swapping, preserves `config.py` and `*.der`, and rolls back automatically on crash.
+- **Pull OTA (`OTA_MANIFEST_URL`):** Checks `ota/manifest.json` at boot, every 6 hours, or on demand (hold **B + D** on GFX Pack). Downloads only allowlisted Python files, verifies SHA-256 before swapping and preserves `config.py` and `*.der`. If a new release does not reach a healthy PiKVM poll, the next start restores the old version. After three failed starts that release is skipped. **B + D** tries it again. With `ENABLE_WATCHDOG = False` a release that hangs or fails while loading needs a power cycle before the rollback.
 - **Heartbeat (`HEARTBEAT_URL`):** Optional Uptime Kuma push monitor URL called every 60 seconds with firmware version, active port, and poll latency.

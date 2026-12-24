@@ -214,6 +214,7 @@ class ButtonTest(unittest.TestCase):
                             ],
                         )
                     self.assertEqual(check.call_count, 2, "once at power-on, once for B + D")
+                    self.assertTrue(check.call_args.kwargs["retry_failed"])
                     self.assertEqual((self.kvm.switched, self.kvm.beacons), ([], []))
 
     def test_a_held_button_acts_once(self):
