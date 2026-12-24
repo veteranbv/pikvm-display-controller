@@ -548,18 +548,21 @@ class PiKVMClient:
                 except OSError:
                     pass
 
-        for name, tmp in staged:
-            bak = name + ".bak"
-            if _exists(bak):
-                os.remove(bak)
-            if _exists(name):
-                os.rename(name, bak)
-            os.rename(tmp, name)
+        try:
+            for name, tmp in staged:
+                bak = name + ".bak"
+                if _exists(bak):
+                    os.remove(bak)
+                if _exists(name):
+                    os.rename(name, bak)
+                os.rename(tmp, name)
 
-        with open(PENDING_FILE, "w") as f:
-            f.write("new")
-
-        print("[OTA] Applied", target_ver, "- rebooting")
+            with open(PENDING_FILE, "w") as f:
+                f.write("new")
+            print("[OTA] Applied", target_ver, "- rebooting")
+        except Exception as e:
+            # Restart so boot.py restores the old files. A healthy poll would confirm the mix.
+            print("[OTA] Install error, rolling back:", e)
         time.sleep_ms(300)
         machine.reset()
         return True
