@@ -175,7 +175,7 @@ The GFX Pack's `switch_pressed()` returns the current level, not an edge. `handl
 
 Verified HTTPS is `_load_ssl_context` in `src/pikvm_client.py`. It builds an `ssl.SSLContext`, sets `ssl.CERT_REQUIRED`, and loads the DER CA named by `PIKVM_CA_FILE` or `PUBLIC_CA_FILE`. If verification is on and that file is missing, the function raises `OSError`.
 
-`_open_socket` keeps the socket blocking. It calls `setblocking(True)` on the raw socket and again after the TLS wrap. Do not call `settimeout()` on these sockets. On the Pico W that call has exhausted memory during SSL.
+`_connect` gives up after 5 seconds, so a host that does not answer shows `OFFLINE` instead of tripping the 8 second watchdog. Only the connect is non-blocking. After it, and again after the TLS wrap, the socket is set to `setblocking(True)`. Do not call `settimeout()` on these sockets. On the Pico W that call has exhausted memory during SSL.
 
 ## Debugging
 
