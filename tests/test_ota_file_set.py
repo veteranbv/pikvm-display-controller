@@ -93,11 +93,6 @@ class OtaFileSetTest(unittest.TestCase):
             _assignment(ROOT / "src/boot.py", "PENDING_FILE"),
             _assignment(ROOT / "src/pikvm_client.py", "PENDING_FILE"),
         )
-        self.assertEqual(
-            _assignment(ROOT / "src/main.py", "VERSION"),
-            manifest["version"],
-            "a board that reports another version than the manifest installs it again and again",
-        )
         readme = (ROOT / "README.md").read_text()
         assert_deploy_blocks(readme, firmware | {"config.py"})
 

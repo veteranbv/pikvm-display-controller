@@ -316,4 +316,9 @@ mpremote cp src/boot.py src/pikvm_client.py src/main.py src/config.py : + reset
 
 - **Remote Config (`REMOTE_CONFIG_URL`):** Polls a JSON file (`{"server_ips": {"0": "192.168.1.10"}, "poll_interval_ms": 2000}`) at boot and every 5 minutes, caching to `:remote_config.json`. Without `REMOTE_CONFIG_URL` the values in `config.py` apply.
 - **Pull OTA (`OTA_MANIFEST_URL`):** Checks `ota/manifest.json` at boot, every 6 hours, or on demand (hold **B + D** on GFX Pack). Downloads only allowlisted Python files, verifies SHA-256 before swapping and preserves `config.py` and `*.der`. If a new release does not reach a healthy PiKVM poll, the next start restores the old version. A newer release that arrives before that poll does not replace the backup: the board restores the old version first and then installs the newer one. After three failed starts that release is skipped. **B + D** tries it again. With `ENABLE_WATCHDOG = False` a release that hangs or fails while loading needs a power cycle before the rollback.
+- **Releasing:** Displays install what `ota/manifest.json` names, so a change on `main` alone does not reach them.
+  1. Raise `VERSION` in `src/main.py` and merge it.
+  2. Start that version on a Pico W over USB, before anything goes out over the air. The Pico compiles these files in its own memory. `pikvm_client.py` has grown from 20,107 to 23,411 bytes since 2.0.2, and that has not been tried on a real board. Set `OTA_MANIFEST_URL = None` in its `config.py` for this test. Otherwise the board goes back to the published version at its first check.
+  3. Tag the merge commit (`git tag v2.0.3 <commit>`) and push the tag.
+  4. Run `python3 tools/release_manifest.py v2.0.3` and merge the new manifest. Displays install it at their next check.
 - **Heartbeat (`HEARTBEAT_URL`):** Optional Uptime Kuma push monitor URL called every 60 seconds with firmware version, active port, and poll latency.
