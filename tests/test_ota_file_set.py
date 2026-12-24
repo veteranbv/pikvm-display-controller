@@ -48,7 +48,7 @@ def assert_deploy_blocks(text, required):
     )
     deploy_blocks = []
     for block in blocks:
-        copied = set(re.findall(r"mpremote cp src/(\S+)", block))
+        copied = set(re.findall(r"(?<= )src/(\S+)", " ".join(re.findall(r"mpremote cp .*", block))))
         if copied:
             deploy_blocks.append(copied)
     if not deploy_blocks:

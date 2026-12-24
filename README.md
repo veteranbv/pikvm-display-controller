@@ -85,14 +85,11 @@ cp config.example.py src/config.py
 # - PiKVM IP address and credentials
 # - Optional: static IP, server IP mapping
 
-# Deploy to Pico using mpremote
-mpremote cp src/boot.py :boot.py
-mpremote cp src/pikvm_client.py :pikvm_client.py
-mpremote cp src/main.py :main.py
-mpremote cp src/config.py :config.py
-
-# Disconnect and reconnect USB to auto-start
+# Deploy to Pico using mpremote and start it
+mpremote cp src/boot.py src/pikvm_client.py src/main.py src/config.py : + reset
 ```
+
+`mpremote` stops the program first. On a board that already runs v2.0 the watchdog cannot be stopped and restarts the board after 8 seconds. If that cuts the copy short, run the command again.
 
 ### 4. Verify Deployment
 
@@ -210,7 +207,9 @@ This helps diagnose button responsiveness issues or API communication problems.
 - Check that WiFi network is 2.4GHz (Pico W doesn't support 5GHz)
 - Confirm WiFi signal strength at installation location
 
-### Display shows "OFFLINE" or "ERROR OFFLINE"
+### Display shows "OFFLINE"
+
+WiFi is up, but the PiKVM does not answer or refuses the request.
 
 - Verify PiKVM is reachable at configured IP
 - Check `PIKVM_USER` and `PIKVM_PASS` credentials
@@ -310,15 +309,11 @@ v2.0 requires **Pimoroni MicroPython v1.25.0 or later** and splits the firmware 
 ### Deploying v2.0 via `mpremote`
 
 ```bash
-mpremote cp src/boot.py :boot.py
-mpremote cp src/pikvm_client.py :pikvm_client.py
-mpremote cp src/main.py :main.py
-mpremote cp src/config.py :config.py
-mpremote reset
+mpremote cp src/boot.py src/pikvm_client.py src/main.py src/config.py : + reset
 ```
 
 ### Remote Config & Pull-Based OTA
 
-- **Remote Config (`REMOTE_CONFIG_URL`):** Polls a JSON file (`{"server_ips": {"0": "192.168.1.10"}, "poll_interval_ms": 2000}`) at boot and every 5 minutes, caching to `:remote_config.json`.
+- **Remote Config (`REMOTE_CONFIG_URL`):** Polls a JSON file (`{"server_ips": {"0": "192.168.1.10"}, "poll_interval_ms": 2000}`) at boot and every 5 minutes, caching to `:remote_config.json`. Without `REMOTE_CONFIG_URL` the values in `config.py` apply.
 - **Pull OTA (`OTA_MANIFEST_URL`):** Checks `ota/manifest.json` at boot, every 6 hours, or on demand (hold **B + D** on GFX Pack). Downloads only allowlisted Python files, verifies SHA-256 before swapping and preserves `config.py` and `*.der`. If a new release does not reach a healthy PiKVM poll, the next start restores the old version. A newer release that arrives before that poll does not replace the backup: the board restores the old version first and then installs the newer one. After three failed starts that release is skipped. **B + D** tries it again. With `ENABLE_WATCHDOG = False` a release that hangs or fails while loading needs a power cycle before the rollback.
 - **Heartbeat (`HEARTBEAT_URL`):** Optional Uptime Kuma push monitor URL called every 60 seconds with firmware version, active port, and poll latency.

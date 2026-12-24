@@ -218,9 +218,10 @@ def main():
 
                 if port is None:
                     current_port = None
-                    if last_state != ("OFFLINE",):
-                        render_status("OFFLINE", "PiKVM")
-                        last_state = ("OFFLINE",)
+                    state = ("OFFLINE", "PiKVM") if client.wlan.isconnected() else ("NO WIFI", "Retrying...")
+                    if state != last_state:
+                        render_status(*state)
+                        last_state = state
                 else:
                     current_port = port
                     last_ping = ping_ms
