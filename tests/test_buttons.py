@@ -139,6 +139,7 @@ class ButtonTest(unittest.TestCase):
                 (main, "config", config),
                 (main, "button_states", dict.fromkeys("ABCDE", False)),
                 (sys.modules["network"], "WLAN", lambda _mode: wlan),
+                (sys.modules["machine"], "WDT", None),
                 (time, "sleep_ms", sleep_ms),
                 (time, "ticks_ms", lambda: clock["ms"]),
                 (time, "ticks_diff", lambda a, b: a - b),
