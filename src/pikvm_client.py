@@ -432,7 +432,7 @@ class PiKVMClient:
             return False
         verify, ca_file = self._pikvm_tls_opts()
         state_str = "1" if state else "0"
-        url = "https://%s/api/switch/set_port_params?port=%d&led=%s" % (self.config.PIKVM_HOST, port, state_str)
+        url = "https://%s/api/switch/set_beacon?port=%d&state=%s" % (self.config.PIKVM_HOST, port, state_str)
         status, _ = self.http_request("POST", url, self._pikvm_auth_headers(), verify=verify, ca_file=ca_file)
         return status == 200
 
@@ -568,7 +568,7 @@ class PiKVMClient:
             return False
 
         sep = "&" if "?" in base_url else "?"
-        msg = _url_encode_value("v%s port=%s" % (self.version, port + 1 if port is not None else "none"))
+        msg = _url_encode_value("v%s port=%s" % (self.version, port + 1 if port is not None and port >= 0 else "none"))
         url = "%s%sstatus=up&msg=%s" % (base_url, sep, msg)
         if ping_ms is not None:
             url += "&ping=%d" % max(0, int(ping_ms))
