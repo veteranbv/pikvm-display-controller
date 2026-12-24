@@ -14,6 +14,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -201,6 +202,31 @@ class OtaRollbackTest(unittest.TestCase):
             "and delete them again in mark_healthy. "
             "75fa1ee left every .bak in place after a healthy boot.",
         )
+
+    def test_a_failed_swap_restarts_the_board_and_rolls_back(self):
+        """main.py catches errors and polls on. A good poll would then confirm half an update."""
+
+        class Restart(BaseException):
+            pass
+
+        (self.tmp / "main.py").write_bytes(b"v2-main")
+        self._route_manifest(b"v3-main")
+        real_rename = os.rename
+
+        def rename(src, dst):
+            if dst == "main.py":
+                raise OSError(28, "no space left")
+            return real_rename(src, dst)
+
+        client = pikvm_client.PiKVMClient(_Config(), "2.0.0")
+        client.ensure_wifi = lambda: True
+        with mock.patch.object(pikvm_client.machine, "reset", side_effect=Restart):
+            with mock.patch.object(os, "rename", rename), self.assertRaises(Restart):
+                client.check_ota()
+
+        boot.check_ota_state()
+        self.assertEqual((self.tmp / "main.py").read_bytes(), b"v2-main")
+        self.assertFalse((self.tmp / ".ota_pending").exists())
 
     def test_mark_healthy_drops_rollback_images(self):
         (self.tmp / "main.py").write_bytes(b"v2-main")

@@ -164,29 +164,32 @@ def handle_buttons(client, current_port):
     return (new_port if ok else None), False
 
 
-def main():
+def startup(wdt_factory, client_factory, sleep):
     gp.set_backlight(255, 255, 255, 50)
     render_status("CONNECTING", "v" + VERSION)
-
-    wdt = None
+    wdt = wdt_factory(timeout=8000) if getattr(config, "ENABLE_WATCHDOG", True) else None
 
     def feed_wdt():
         if wdt is not None:
             wdt.feed()
 
-    client = PiKVMClient(config, VERSION, wdt_cb=feed_wdt)
-
+    client = client_factory(config, VERSION, feed_wdt)
     while not client.ensure_wifi():
         render_status("NO WIFI", "Retrying...")
-        time.sleep(5)
+        sleep(5)
 
     render_status("SYNC TIME", "NTP...")
     client.sync_ntp(force=True)
-    client.fetch_remote_config()
-    client.check_ota(status_cb=lambda msg: render_status("UPDATING", msg))
+    try:
+        client.fetch_remote_config()
+        client.check_ota(status_cb=lambda msg: render_status("UPDATING", msg))
+    except Exception as e:
+        print("[MAIN] Startup check failed:", e)
+    return client, feed_wdt
 
-    if getattr(config, "ENABLE_WATCHDOG", True):
-        wdt = machine.WDT(timeout=8000)
+
+def main():
+    client, feed_wdt = startup(machine.WDT, PiKVMClient, time.sleep)
 
     remote_cfg_interval = getattr(config, "REMOTE_CONFIG_INTERVAL_MS", 300000)
     ota_interval = getattr(config, "OTA_CHECK_INTERVAL_MS", 21600000)
