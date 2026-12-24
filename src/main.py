@@ -250,7 +250,7 @@ def main():
             if trigger_sync:
                 render_status("SYNCING", "Config/OTA")
                 client.fetch_remote_config()
-                client.check_ota(status_cb=lambda msg: render_status("UPDATING", msg))
+                client.check_ota(status_cb=lambda msg: render_status("UPDATING", msg), retry_failed=True)
                 last_state = None
                 last_poll = time.ticks_add(time.ticks_ms(), -client.poll_interval_ms)
             elif new_port is not None:

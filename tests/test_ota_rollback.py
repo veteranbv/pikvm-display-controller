@@ -242,7 +242,7 @@ class OtaRollbackTest(unittest.TestCase):
             (self.tmp / "main.py").read_bytes(),
             b"v2-main",
             "mark_healthy left main.py.bak, so a later rollback undid a confirmed boot. "
-            "Delete allowlisted .bak files in mark_healthy before removing .ota_pending.",
+            "Delete allowlisted .bak files in mark_healthy after removing .ota_pending.",
         )
         self.assertFalse((self.tmp / "pikvm_client.py.bak").exists())
 
