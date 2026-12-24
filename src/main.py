@@ -36,6 +36,9 @@ WIDTH, HEIGHT = display.get_bounds()
 BLACK = 0
 WHITE = 15
 
+COMBO = "combo"
+
+# False = up, True = down, COMBO = down and already used for B + D
 button_states = {
     SWITCH_A: False,
     SWITCH_B: False,
@@ -61,7 +64,8 @@ def render(port, total_ports, name, ip=None):
     clear()
     display.set_font("bitmap8")
 
-    port_text = "%d/%d" % (port + 1, total_ports)
+    # PiKVM reports port -1 while no port is active.
+    port_text = "%s/%d" % (port + 1 if port >= 0 else "-", total_ports)
     center_text(port_text, 2, scale=2)
 
     if name:
@@ -70,7 +74,7 @@ def render(port, total_ports, name, ip=None):
             name_display = name_display[:13] + "..."
         center_text(name_display, 22, scale=1)
     else:
-        center_text("PORT %d" % (port + 1), 22, scale=1)
+        center_text("PORT %d" % (port + 1) if port >= 0 else "NO ACTIVE PORT", 22, scale=1)
 
     if ip:
         center_text(ip, 34, scale=1)
@@ -99,66 +103,65 @@ def flash_feedback(success=True):
     gp.set_backlight(255, 255, 255, 50)
 
 
-def handle_buttons(client, current_port):
-    """Edge-detected button handling. Returns (new_port, trigger_sync)."""
-    current_a = gp.switch_pressed(SWITCH_A)
-    current_b = gp.switch_pressed(SWITCH_B)
-    current_c = gp.switch_pressed(SWITCH_C)
-    current_d = gp.switch_pressed(SWITCH_D)
-    current_e = gp.switch_pressed(SWITCH_E)
+def finish_press(name, ok):
+    print("[BTN]", name, "success" if ok else "failed")
+    flash_feedback(ok)
+    return ok
 
-    # Combo: B + D triggers immediate remote config + OTA check
-    if current_b and current_d:
-        if not (button_states[SWITCH_B] and button_states[SWITCH_D]):
-            button_states[SWITCH_B] = True
-            button_states[SWITCH_D] = True
-            return None, True
+
+def handle_buttons(client, current_port):
+    """Handle the buttons once. Returns (new_port, trigger_sync).
+
+    A, C and E act when pressed. B and D act when released, because holding
+    both means "check for updates" and must not switch the port or the LED.
+    """
+    down = {switch: gp.switch_pressed(switch) for switch in button_states}
+
+    if down[SWITCH_B] and down[SWITCH_D]:
+        first = button_states[SWITCH_B] != COMBO or button_states[SWITCH_D] != COMBO
+        button_states[SWITCH_B] = button_states[SWITCH_D] = COMBO
+        return None, first
+
+    fired = None
+    for switch, is_down in down.items():
+        before = button_states[switch]
+        if not is_down:
+            button_states[switch] = False
+        elif not before:
+            button_states[switch] = True
+        if switch in (SWITCH_B, SWITCH_D):
+            acts = before is True and not is_down
+        else:
+            acts = is_down and not before
+        if acts and fired is None:
+            fired = switch
+
+    if fired is None:
         return None, False
 
-    if not current_a:
-        button_states[SWITCH_A] = False
-    if not current_b:
-        button_states[SWITCH_B] = False
-    if not current_c:
-        button_states[SWITCH_C] = False
-    if not current_d:
-        button_states[SWITCH_D] = False
-    if not current_e:
-        button_states[SWITCH_E] = False
+    if fired == SWITCH_B:
+        return (0 if finish_press("home", client.set_port(0)) else None), False
+
+    if current_port is None:
+        # The last poll failed. Ask again instead of counting from a wrong port.
+        current_port = client.poll_pikvm()[0]
+        if current_port is None:
+            finish_press("port unknown", False)
+            return None, False
+
+    if fired in (SWITCH_D, SWITCH_E):
+        on = fired == SWITCH_D
+        ok = current_port >= 0 and client.set_port_led(current_port, on)
+        finish_press("LED %s port %d" % ("on" if on else "off", current_port + 1), ok)
+        return None, False
 
     total = max(1, client.total_ports)
-
-    if current_a and not button_states[SWITCH_A]:
-        button_states[SWITCH_A] = True
-        new_port = (current_port - 1) % total
-        ok = client.set_port(new_port)
-        flash_feedback(ok)
-        return (new_port if ok else None), False
-
-    if current_b and not button_states[SWITCH_B]:
-        button_states[SWITCH_B] = True
-        ok = client.set_port(0)
-        flash_feedback(ok)
-        return (0 if ok else None), False
-
-    if current_c and not button_states[SWITCH_C]:
-        button_states[SWITCH_C] = True
+    if fired == SWITCH_C:
         new_port = (current_port + 1) % total
-        ok = client.set_port(new_port)
-        flash_feedback(ok)
-        return (new_port if ok else None), False
-
-    if current_d and not button_states[SWITCH_D]:
-        button_states[SWITCH_D] = True
-        flash_feedback(client.set_port_led(current_port, True))
-        return None, False
-
-    if current_e and not button_states[SWITCH_E]:
-        button_states[SWITCH_E] = True
-        flash_feedback(client.set_port_led(current_port, False))
-        return None, False
-
-    return None, False
+    else:
+        new_port = (current_port - 1) % total if current_port >= 0 else total - 1
+    ok = finish_press("port %d -> %d" % (current_port + 1, new_port + 1), client.set_port(new_port))
+    return (new_port if ok else None), False
 
 
 def main():
@@ -240,8 +243,7 @@ def main():
                 last_ota = now
                 client.check_ota(status_cb=lambda msg: render_status("UPDATING", msg))
 
-            check_port = current_port if current_port is not None else 0
-            new_port, trigger_sync = handle_buttons(client, check_port)
+            new_port, trigger_sync = handle_buttons(client, current_port)
             if trigger_sync:
                 render_status("SYNCING", "Config/OTA")
                 client.fetch_remote_config()

@@ -66,10 +66,9 @@ For server names to appear on the display, configure port names in PiKVM:
 ssh root@your-pikvm-ip
 
 # Set port names (repeat for each port)
-curl -k -X POST "https://localhost/api/switch/set_port_params?port=0" \
+curl -k -X POST "https://localhost/api/switch/set_port_params?port=0&name=proxmox-01" \
   -H "X-KVMD-User: admin" \
-  -H "X-KVMD-Passwd: your-password" \
-  -d "name=proxmox-01"
+  -H "X-KVMD-Passwd: your-password"
 ```
 
 ### 3. Configure and Deploy
@@ -118,7 +117,7 @@ WIFI_SSID = "your-network"
 WIFI_PASSWORD = "your-password"
 
 # PiKVM
-PIKVM_HOST = "192.168.1.100"    # IP only, no https://
+PIKVM_HOST = "pikvm.example.local"  # Name on the PiKVM certificate, no https://
 PIKVM_USER = "admin"
 PIKVM_PASS = "your-password"
 TOTAL_PORTS = 8
@@ -165,31 +164,12 @@ Useful for physically identifying which server is currently selected:
 
 ### Button Edge Detection
 
-The GFX Pack's `switch_pressed()` function is **level-triggered** (returns current button state), not edge-triggered. This implementation uses proper rising/falling edge detection to ensure single-press reliability:
+The GFX Pack's `switch_pressed()` returns the current level, not an edge. `handle_buttons` in `src/main.py` compares it with the last state, so holding a button acts once.
 
-```python
-# 1. Read current button states
-current_a = gp.switch_pressed(SWITCH_A)
-
-# 2. Reset states on RELEASE (falling edge) - do this FIRST
-if not current_a:
-    button_states[SWITCH_A] = False
-
-# 3. Detect PRESS (rising edge) and take action
-if current_a and not button_states[SWITCH_A]:
-    button_states[SWITCH_A] = True  # Mark as handled
-    # Perform action
-    # State stays True while button held, preventing re-triggers
-    # Only falling edge resets for next press
-```
-
-**Key Features:**
-
-- Proper edge detection prevents double-presses
-- Buttons work even when offline (graceful degradation)
-- 10ms polling rate (Pimoroni's recommended rate) for responsive feel
-- Debug logging with `[BTN]` prefix for troubleshooting
-- Visual feedback via RGBW backlight (green=success, red=error)
+- A, C and E act when pressed.
+- B and D act when released. Holding both checks for updates, and that must not switch the port or the LED.
+- If the last poll failed, the controller asks PiKVM for the active port before it acts. If that fails too, the backlight flashes red.
+- The buttons are read every 10 ms, but not while a request is running. Hold a button until it responds.
 
 ### Network Layer
 
@@ -211,15 +191,13 @@ mpremote repl
 
 ### Button Press Logging
 
-When buttons are pressed, you'll see debug output like:
+Each button action prints one line, with ports counted from 1 as on the display:
 
 ```log
-[BTN] A pressed: 3 -> 2
-[BTN] A success
-[BTN] C pressed: 2 -> 3
-[BTN] C success
-[BTN] D pressed: LED ON port 3
-[BTN] D success
+[BTN] port 4 -> 3 success
+[BTN] home success
+[BTN] LED on port 1 success
+[BTN] port unknown failed
 ```
 
 This helps diagnose button responsiveness issues or API communication problems.
@@ -246,7 +224,7 @@ The implementation uses proper edge detection with 10ms polling. If buttons don'
 
 - Monitor serial output for `[BTN]` messages: `mpremote repl`
 - If you see no `[BTN]` messages when pressing buttons, hardware issue likely
-- If you see `[BTN] X pressed` but `[BTN] X failed`, check API credentials/network
+- If you see `failed`, check API credentials/network
 - Verify API credentials are correct
 - Ensure buttons aren't physically damaged (test with continuity meter if needed)
 
@@ -258,7 +236,7 @@ The implementation uses proper edge detection with 10ms polling. If buttons don'
 
 ### LED control not working
 
-- Requires PiKVM API access to `/api/switch/set_port_params`
+- Requires PiKVM API access to `/api/switch/set_beacon`
 - Check PiKVM firmware version (may need update)
 - Verify user has permissions for port configuration
 
@@ -278,8 +256,8 @@ The controller uses these PiKVM API endpoints:
 |----------|--------|---------|
 | `/api/switch` | GET | Get current state and port names |
 | `/api/switch/set_active?port=N` | POST | Switch to specific port (0-7) |
-| `/api/switch/set_port_params?port=N&led=1` | POST | Turn ON LED for port N |
-| `/api/switch/set_port_params?port=N&led=0` | POST | Turn OFF LED for port N |
+| `/api/switch/set_beacon?port=N&state=1` | POST | Turn ON LED for port N |
+| `/api/switch/set_beacon?port=N&state=0` | POST | Turn OFF LED for port N |
 
 ## Related Projects
 
