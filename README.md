@@ -172,7 +172,7 @@ The GFX Pack's `switch_pressed()` returns the current level, not an edge. `handl
 
 Verified HTTPS is `_load_ssl_context` in `src/pikvm_client.py`. It builds an `ssl.SSLContext`, sets `ssl.CERT_REQUIRED`, and loads the DER CA named by `PIKVM_CA_FILE` or `PUBLIC_CA_FILE`. If verification is on and that file is missing, the function raises `OSError`.
 
-`_connect` gives up after 5 seconds, so a host that does not answer shows `OFFLINE` instead of tripping the 8 second watchdog. `_read` does the same for a server that takes the request and then goes silent: each 1 kB of the answer has 8 seconds. Only the connect and the reading are non-blocking. The TLS handshake and the request use `setblocking(True)`. Do not call `settimeout()` on these sockets. On the Pico W that call has exhausted memory during SSL.
+`_connect` gives up after 5 seconds, so a host that does not answer shows `OFFLINE` instead of tripping the 8 second watchdog. `_send` and `_read` do the same for a server that accepts the connection and then goes silent. The TLS handshake and the request together have 8 seconds, and so has each 1 kB of the answer. The sockets never block, so `wrap_socket` needs `do_handshake_on_connect=False`. Without it the call waits for the handshake and nothing feeds the watchdog. Do not call `settimeout()` on these sockets. On the Pico W that call has exhausted memory during SSL.
 
 ## Debugging
 
@@ -318,7 +318,7 @@ mpremote cp src/boot.py src/pikvm_client.py src/main.py src/config.py : + reset
 - **Pull OTA (`OTA_MANIFEST_URL`):** Checks `ota/manifest.json` at boot, every 6 hours, or on demand (hold **B + D** on GFX Pack). Downloads only allowlisted Python files, verifies SHA-256 before swapping and preserves `config.py` and `*.der`. If a new release does not reach a healthy PiKVM poll, the next start restores the old version. A newer release that arrives before that poll does not replace the backup: the board restores the old version first and then installs the newer one. After three failed starts that release is skipped. **B + D** tries it again. With `ENABLE_WATCHDOG = False` a release that hangs or fails while loading needs a power cycle before the rollback.
 - **Releasing:** Displays install what `ota/manifest.json` names, so a change on `main` alone does not reach them.
   1. Raise `VERSION` in `src/main.py` and merge it.
-  2. Start that version on a Pico W over USB, before anything goes out over the air. The Pico compiles these files in its own memory. `pikvm_client.py` has grown from 20,107 to 24,131 bytes since 2.0.2, and that has not been tried on a real board. Set `OTA_MANIFEST_URL = None` in its `config.py` for this test. Otherwise the board goes back to the published version at its first check.
+  2. Start that version on a Pico W over USB, before anything goes out over the air. The Pico compiles these files in its own memory. `pikvm_client.py` has grown from 20,107 to 24,673 bytes since 2.0.2, and that has not been tried on a real board. Set `OTA_MANIFEST_URL = None` in its `config.py` for this test. Otherwise the board goes back to the published version at its first check.
   3. Tag the merge commit (`git tag v2.0.3 <commit>`) and push the tag.
   4. Run `python3 tools/release_manifest.py v2.0.3` and merge the new manifest. Displays install it at their next check.
 - **Heartbeat (`HEARTBEAT_URL`):** Optional Uptime Kuma push monitor URL called every 60 seconds with firmware version, active port, and poll latency.

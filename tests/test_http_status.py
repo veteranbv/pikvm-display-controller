@@ -77,8 +77,8 @@ class _FakeSocket:
         if self._fail_connect:
             raise OSError("refused")
 
-    def write(self, _data):
-        return None
+    def write(self, data):
+        return len(data)
 
     def read(self, size):
         if self._fail_read:
