@@ -246,6 +246,7 @@ def main():
             if time.ticks_diff(now, last_ota) >= ota_interval:
                 last_ota = now
                 client.check_ota(status_cb=lambda msg: render_status("UPDATING", msg))
+                last_state = None  # An update that failed leaves its message on the screen.
 
             new_port, trigger_sync = handle_buttons(client, current_port)
             if trigger_sync:

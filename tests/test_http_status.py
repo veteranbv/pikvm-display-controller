@@ -9,6 +9,7 @@ import importlib
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -42,6 +43,7 @@ def _install_stubs():
     machine = sys.modules["machine"]
     machine.reset = lambda: None
     machine.WDT = lambda timeout=8000: None
+    time.ticks_ms = lambda: 0
 
 
 def require_closed(sock):
