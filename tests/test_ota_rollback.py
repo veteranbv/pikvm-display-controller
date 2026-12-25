@@ -90,10 +90,11 @@ class _FakeSocket:
 
     def write(self, data):
         if self._buf:
-            return
+            return len(data)
         line = data.split(b"\r\n", 1)[0].decode()
         path = line.split(" ")[1]
         self._buf = self._routes[path]
+        return len(data)
 
     def read(self, size):
         if not self._buf:
