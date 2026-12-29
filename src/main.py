@@ -164,6 +164,26 @@ def handle_buttons(client, current_port):
     return (new_port if ok else None), False
 
 
+def _wifi_connected(client):
+    wlan = getattr(client, "wlan", None)
+    if wlan is None:
+        return False
+    try:
+        return bool(wlan.isconnected())
+    except OSError:
+        return False
+
+
+def _sleep_with_watchdog(sleep, feed_wdt, seconds):
+    """Sleep for seconds while feeding the watchdog every second."""
+    remaining = seconds
+    while remaining > 0:
+        feed_wdt()
+        step = 1 if remaining >= 1 else remaining
+        sleep(step)
+        remaining -= step
+
+
 def startup(wdt_factory, client_factory, sleep):
     gp.set_backlight(255, 255, 255, 50)
     render_status("CONNECTING", "v" + VERSION)
@@ -174,9 +194,19 @@ def startup(wdt_factory, client_factory, sleep):
             wdt.feed()
 
     client = client_factory(config, VERSION, feed_wdt)
-    while not client.ensure_wifi():
+    retry_s = 2
+    while True:
+        feed_wdt()
+        if isinstance(client, PiKVMClient):
+            client._wifi_retry_at_ms = None
+        try:
+            if client.ensure_wifi():
+                break
+        except OSError as e:
+            print("[MAIN] WiFi init error:", e)
         render_status("NO WIFI", "Retrying...")
-        sleep(5)
+        _sleep_with_watchdog(sleep, feed_wdt, retry_s)
+        retry_s = min(retry_s * 2, 30)
 
     render_status("SYNC TIME", "NTP...")
     client.sync_ntp(force=True)
@@ -218,7 +248,7 @@ def main():
 
                 if port is None:
                     current_port = None
-                    state = ("OFFLINE", "PiKVM") if client.wlan.isconnected() else ("NO WIFI", "Retrying...")
+                    state = ("OFFLINE", "PiKVM") if _wifi_connected(client) else ("NO WIFI", "Retrying...")
                     if state != last_state:
                         render_status(*state)
                         last_state = state
