@@ -425,6 +425,341 @@ class NetworkTest(unittest.TestCase):
             with self.subTest(step=step):
                 self.start(**{step: AttributeError("'list' object has no attribute 'get'")})
 
+    def test_reconnecting_to_same_port_after_offline_or_error_redraws_name(self):
+        class Stop(BaseException):
+            pass
+
+        # P1-8: (4, "Lab") -> OFFLINE -> (4, "Lab") -> NO WIFI -> (4, "Lab") -> ERROR -> (4, "Lab")
+        steps = [
+            (True, (4, "Lab", 8, 5)),
+            (True, (None, None, 8, None)),
+            (True, (4, "Lab", 8, 5)),
+            (False, (None, None, 8, None)),
+            (True, (4, "Lab", 8, 5)),
+            (True, RuntimeError("boom")),
+            (True, (4, "Lab", 8, 5)),
+        ]
+        client = mock.Mock(poll_interval_ms=0, server_ips={}, total_ports=8)
+
+        def poll():
+            if not steps:
+                raise Stop
+            wifi_up, outcome = steps.pop(0)
+            client.wlan.isconnected.return_value = wifi_up
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        client.poll_pikvm = poll
+        frames = []
+        with (
+            mock.patch.object(main, "startup", lambda *a: (client, self.clock.feed)),
+            mock.patch.object(main.machine, "WDT", None, create=True),
+            mock.patch.object(main, "render_status", lambda title, subtitle="": frames.append(("STATUS", title))),
+            mock.patch.object(main, "render", lambda port, total, name, ip=None: frames.append(("RENDER", port, name))),
+            mock.patch.object(main, "handle_buttons", lambda *a: (None, False)),
+            self.assertRaises(Stop),
+        ):
+            main.main()
+        self.assertEqual(
+            frames,
+            [
+                ("RENDER", 4, "Lab"),
+                ("STATUS", "OFFLINE"),
+                ("RENDER", 4, "Lab"),
+                ("STATUS", "NO WIFI"),
+                ("RENDER", 4, "Lab"),
+                ("STATUS", "ERROR"),
+                ("RENDER", 4, "Lab"),
+            ],
+        )
+
+    def test_boot_wifi_oserror_retries_with_bounded_backoff_and_feeds_watchdog(self):
+        # P1-9: OSError from ensure_wifi() during startup must not crash out of main().
+        attempts = [OSError("CYW43 init failure"), OSError("radio busy"), False, False, False, False, True]
+        sleeps = []
+
+        def factory(_config, _version, feed):
+            client = types.SimpleNamespace(
+                sync_ntp=lambda **k: True,
+                fetch_remote_config=lambda: False,
+                check_ota=lambda **k: False,
+            )
+
+            def ensure_wifi():
+                feed()
+                nxt = attempts.pop(0)
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return nxt
+
+            client.ensure_wifi = ensure_wifi
+            return client
+
+        def watchdog(timeout):
+            return types.SimpleNamespace(feed=self.clock.feed)
+
+        def fake_sleep(seconds):
+            sleeps.append(seconds)
+            self.clock.wait(seconds * 1000)
+
+        main.startup(watchdog, factory, fake_sleep)
+        self.assertEqual(attempts, [])
+        # Backoff sequence: 2, 4, 8, 16, 30, 30 (total 90s), slept in 1s watchdog-fed chunks.
+        self.assertEqual(sum(sleeps), 2 + 4 + 8 + 16 + 30 + 30)
+        self.assertTrue(all(step <= 1 for step in sleeps))
+        self.assertLess(self.clock.longest, WATCHDOG_MS)
+
+    def test_ensure_wifi_catches_radio_oserror_and_recovers(self):
+        # P1-9: OSError inside network.WLAN / active / isconnected / ifconfig / connect is caught.
+        class FlakyWlan:
+            def __init__(self):
+                self.stage = 0
+                self.connected = False
+
+            def active(self, _on):
+                if self.stage == 0:
+                    self.stage += 1
+                    raise OSError("active fail")
+
+            def isconnected(self):
+                if self.stage == 1:
+                    self.stage += 1
+                    raise OSError("isconnected fail")
+                return self.connected
+
+            def disconnect(self):
+                pass
+
+            def ifconfig(self, addr=None):
+                if addr is not None and self.stage == 2:
+                    self.stage += 1
+                    raise OSError("ifconfig fail")
+                return addr or ("192.0.2.5", "255.255.255.0", "192.0.2.1", "192.0.2.1")
+
+            def connect(self, _ssid, _pw):
+                if self.stage == 3:
+                    self.stage += 1
+                    raise OSError("connect fail")
+                self.connected = True
+
+        # Also prove OSError from network.WLAN(STA_IF) in __init__ does not crash.
+        wlan = FlakyWlan()
+        wlan_calls = {"n": 0}
+
+        def make_wlan(_mode):
+            wlan_calls["n"] += 1
+            if wlan_calls["n"] == 1:
+                raise OSError("CYW43 init")
+            return wlan
+
+        with mock.patch.object(sys.modules["network"], "WLAN", make_wlan):
+            client = self.client(
+                WIFI_SSID="lab",
+                WIFI_PASSWORD="secret",
+                STATIC_IP="192.0.2.5",
+                GATEWAY="192.0.2.1",
+            )
+            self.assertIsNone(client.wlan)
+            self.assertFalse(client.wifi_connected())
+
+            # Call 1: creates wlan, hits active OSError (stage 0 -> 1), schedules 2s backoff.
+            self.assertFalse(client.ensure_wifi())
+            self.assertIs(client.wlan, wlan)
+            self.assertEqual(wlan.stage, 1)
+
+            # Call 2 during backoff: wifi_connected() catches isconnected OSError (stage 1 -> 2), backoff skips connect.
+            self.assertFalse(client.ensure_wifi())
+            self.assertEqual(wlan.stage, 2)
+
+            # Advance past 2s backoff -> hits ifconfig OSError (stage 2 -> 3), schedules 4s backoff.
+            self.clock.wait(2000)
+            self.assertFalse(client.ensure_wifi())
+            self.assertEqual(wlan.stage, 3)
+
+            # Advance past 4s backoff -> hits connect OSError (stage 3 -> 4), schedules 8s backoff.
+            self.clock.wait(4000)
+            self.assertFalse(client.ensure_wifi())
+            self.assertEqual(wlan.stage, 4)
+
+            # Advance past 8s backoff -> connects cleanly and resets backoff.
+            self.clock.wait(8000)
+            self.assertTrue(client.ensure_wifi())
+            self.assertEqual(client._wifi_backoff_ms, 0)
+            self.assertIsNone(client._wifi_retry_at_ms)
+
+        # main._wifi_connected also handles None wlan and OSError from isconnected() cleanly.
+        self.assertFalse(main._wifi_connected(types.SimpleNamespace(wlan=None)))
+        bad_wlan = types.SimpleNamespace(isconnected=mock.Mock(side_effect=OSError("radio dead")))
+        self.assertFalse(main._wifi_connected(types.SimpleNamespace(wlan=bad_wlan)))
+
+    def test_wifi_reconnects_after_mid_session_drop_and_persistent_poll_failures(self):
+        # P1-10: Dropping WiFi mid-session triggers reconnect with backoff; stale-link failures force reassociation.
+        class DropWlan:
+            def __init__(self):
+                self.connected = True
+                self.can_join = False
+                self.connect_calls = 0
+
+            def isconnected(self):
+                return self.connected
+
+            def active(self, _on):
+                pass
+
+            def disconnect(self):
+                self.connected = False
+
+            def ifconfig(self, _addr=None):
+                return ("192.0.2.5", "255.255.255.0", "192.0.2.1", "192.0.2.1")
+
+            def connect(self, _ssid, _pw):
+                self.connect_calls += 1
+                self.connected = self.can_join
+
+        wlan = DropWlan()
+        client = self.client(WIFI_SSID="lab", WIFI_PASSWORD="secret")
+        client.wlan = wlan
+        body = b'{"ok":true,"result":{"summary":{"active_port":2,"active_id":"1.3"},"model":{"ports":[]}}}'
+        client.http_request = lambda *a, **k: (200, body)
+
+        # Healthy poll first.
+        self.assertEqual(client.poll_pikvm()[0], 2)
+        self.assertEqual(wlan.connect_calls, 0)
+
+        # WiFi drops while AP is down -> first poll tries reconnect (1), immediate next poll backs off.
+        wlan.connected = False
+        self.assertIsNone(client.poll_pikvm()[0])
+        self.assertEqual(wlan.connect_calls, 1)
+        self.assertIsNone(client.poll_pikvm()[0])
+        self.assertEqual(wlan.connect_calls, 1, "backoff must avoid hammering AP on every poll")
+
+        # AP recovers after backoff expires -> poll_pikvm() reconnects and succeeds.
+        wlan.can_join = True
+        self.clock.wait(2000)
+        self.assertEqual(client.poll_pikvm()[0], 2)
+        self.assertEqual(wlan.connect_calls, 2)
+
+        # Stale link: wlan.isconnected() stays True, but every HTTPS poll fails with transport error (status=None).
+        client.http_request = lambda *a, **k: (None, None)
+        for _ in range(pikvm_client.WIFI_RECONNECT_AFTER_FAILURES - 1):
+            self.assertIsNone(client.poll_pikvm()[0])
+        self.assertEqual(wlan.connect_calls, 2, "must not flap WiFi on transient poll errors")
+
+        # Threshold failure triggers forced WiFi reassociation.
+        self.assertIsNone(client.poll_pikvm()[0])
+        self.assertEqual(wlan.connect_calls, 3)
+
+        # Repeated failures inside force-reconnect backoff window do not flap WiFi again.
+        for _ in range(pikvm_client.WIFI_RECONNECT_AFTER_FAILURES):
+            self.assertIsNone(client.poll_pikvm()[0])
+        self.assertEqual(wlan.connect_calls, 3)
+
+        # After force-reconnect backoff expires, another threshold forces reconnect again.
+        self.clock.wait(pikvm_client.WIFI_FORCE_RECONNECT_MIN_MS)
+        self.assertIsNone(client.poll_pikvm()[0])
+        self.assertEqual(wlan.connect_calls, 4)
+
+    def test_content_length_bounds_reads_on_keepalive_socket(self):
+        # P1-11: A server sending Content-Length and keeping the connection open must NOT stall or read past body.
+        class KeepAliveSocket:
+            def __init__(self, chunks):
+                self.chunks = list(chunks)
+                self.reads = 0
+                self.closed = False
+
+            def read(self, size):
+                self.reads += 1
+                if not self.chunks:
+                    raise AssertionError("read called past Content-Length")
+                head = self.chunks[0]
+                if head is None:
+                    raise AssertionError("blocked waiting for EOF past Content-Length")
+                data = head[:size]
+                rest = head[size:]
+                if rest:
+                    self.chunks[0] = rest
+                else:
+                    self.chunks.pop(0)
+                return data
+
+            def close(self):
+                self.closed = True
+
+        # Single packet containing headers + complete body, followed by keep-alive stall (None).
+        payload = b'{"ok":true}'
+        response = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n" + payload
+        sock = KeepAliveSocket([response, None])
+        with mock.patch.object(pikvm_client.PiKVMClient, "_open_socket", lambda *a: sock):
+            status, body = self.client().http_request("GET", "http://a.invalid/api/switch")
+        self.assertEqual((status, body), (200, payload))
+        self.assertEqual(sock.reads, 1)
+        self.assertTrue(sock.closed)
+
+        # Multi-chunk body + keep-alive stall (None), plus exact Content-Length stop for _download_verified_file.
+        full_body = b"A" * 1500
+        digest = hashlib.sha256(full_body).hexdigest()
+        header = b"HTTP/1.1 200 OK\r\ncontent-length: 1500\r\n\r\n"
+        for download in (False, True):
+            with self.subTest(download=download):
+                sock = KeepAliveSocket([header + full_body[:200], full_body[200:1000], full_body[1000:], None])
+                with mock.patch.object(pikvm_client.PiKVMClient, "_open_socket", lambda *a: sock):
+                    if download:
+                        ok = self.client()._download_verified_file("http://a.invalid/f", "f.new", digest, False, None)
+                        self.assertTrue(ok)
+                        self.assertEqual(Path("f.new").read_bytes(), full_body)
+                        Path("f.new").unlink()
+                    else:
+                        self.assertEqual(self.client().http_request("GET", "http://a.invalid/f"), (200, full_body))
+                self.assertTrue(sock.closed)
+
+        # Content-Length: 0 and 204 No Content return immediately without extra reads.
+        for raw, expected in (
+            (b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", (200, b"")),
+            (b"HTTP/1.1 204 No Content\r\n\r\n", (204, b"")),
+        ):
+            sock = KeepAliveSocket([raw, None])
+            with mock.patch.object(pikvm_client.PiKVMClient, "_open_socket", lambda *a: sock):
+                self.assertEqual(self.client().http_request("POST", "http://a.invalid/x"), expected)
+            self.assertEqual(sock.reads, 1)
+            self.assertTrue(sock.closed)
+
+    def test_truncated_or_invalid_content_length_fails_closed_and_closes_socket(self):
+        # P1-11: Premature EOF before Content-Length or malformed/conflicting Content-Length must fail closed.
+        class EofSocket:
+            def __init__(self, payload):
+                self.payload = payload
+                self.closed = False
+
+            def read(self, size):
+                data, self.payload = self.payload[:size], self.payload[size:]
+                return data
+
+            def close(self):
+                self.closed = True
+
+        bad_responses = [
+            ("truncated", b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nshort"),
+            ("negative", b"HTTP/1.1 200 OK\r\nContent-Length: -5\r\n\r\nhello"),
+            ("non-numeric", b"HTTP/1.1 200 OK\r\nContent-Length: abc\r\n\r\nhello"),
+            ("conflicting", b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 10\r\n\r\nhello"),
+            ("oversized-headers", b"HTTP/1.1 200 OK\r\nX-Pad: " + b"a" * 9000 + b"\r\n\r\n"),
+        ]
+        for name, raw in bad_responses:
+            for download in (False, True):
+                with self.subTest(name=name, download=download):
+                    sock = EofSocket(raw)
+                    with mock.patch.object(pikvm_client.PiKVMClient, "_open_socket", lambda *a: sock):
+                        if download:
+                            ok = self.client()._download_verified_file(
+                                "http://a.invalid/f", "bad.new", "0" * 64, False, None
+                            )
+                            self.assertFalse(ok)
+                            self.assertFalse(Path("bad.new").exists())
+                        else:
+                            self.assertEqual(self.client().http_request("GET", "http://a.invalid/f"), (None, None))
+                    self.assertTrue(sock.closed)
+
 
 if __name__ == "__main__":
     unittest.main()

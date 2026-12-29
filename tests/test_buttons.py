@@ -198,6 +198,11 @@ class ButtonTest(unittest.TestCase):
                 self.assertEqual((self.kvm.switched, self.kvm.beacons), ([], []))
                 self.assertEqual(self.flashes(), [RED])
 
+        # Home (B) targets port 0 explicitly and still works when current_port is None.
+        self.run_main(3, fail(1) + self.press(B, at=5.0), seconds=5.5)
+        self.assertEqual(self.kvm.switched, [0])
+        self.assertEqual(self.flashes(), [GREEN])
+
     def test_b_and_d_together_only_check_for_updates(self):
         for first, second in ((B, D), (D, B)):
             for released_first in (first, second):

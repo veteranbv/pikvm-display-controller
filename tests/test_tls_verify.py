@@ -115,7 +115,7 @@ class _MicroTls:
 
 
 class TlsVerifyTest(unittest.TestCase):
-    def _request(self, host, cert, trusted):
+    def _request(self, host, cert, trusted, headers=None):
         """Ask a real TLS server. Returns the answer and what the server received."""
         received = []
         server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -155,7 +155,9 @@ class TlsVerifyTest(unittest.TestCase):
                 mock.patch.object(time, "ticks_diff", lambda a, b: a - b, create=True),
             ):
                 client = pikvm_client.PiKVMClient(types.SimpleNamespace(), "1.0")
-                answer = client.http_request("GET", "https://%s/secret" % host, ca_file=str(trusted / "ca.der"))
+                answer = client.http_request(
+                    "GET", "https://%s/secret" % host, headers=headers, ca_file=str(trusted / "ca.der")
+                )
             thread.join(10)
         self.assertEqual([tls.fileno() for tls in opened], [-1], "a socket was left open")
         return answer, b"".join(received)
@@ -166,12 +168,14 @@ class TlsVerifyTest(unittest.TestCase):
             for folder in (pikvm, stranger):
                 folder.mkdir()
                 _der_ca(folder)
-            answer, received = self._request("pikvm.test", pikvm, trusted=pikvm)
+            auth = {"Authorization": "Basic YWRtaW46c2VjcmV0"}
+            answer, received = self._request("pikvm.test", pikvm, trusted=pikvm, headers=auth)
             self.assertEqual(answer, (200, b"hello"))
             self.assertTrue(received.startswith(b"GET /secret HTTP/1.0\r\n"))
+            self.assertIn(b"Authorization: Basic YWRtaW46c2VjcmV0", received)
             for name, host, cert in (("wrong CA", "pikvm.test", stranger), ("wrong name", "other.test", pikvm)):
                 with self.subTest(name):
-                    self.assertEqual(self._request(host, cert, trusted=pikvm), ((None, None), b""))
+                    self.assertEqual(self._request(host, cert, trusted=pikvm, headers=auth), ((None, None), b""))
 
     def test_a304601_wrap_socket_is_rejected(self):
         snippet = "sock = ssl.wrap_socket(sock, server_hostname=host)"
@@ -197,6 +201,20 @@ class TlsVerifyTest(unittest.TestCase):
     def test_verify_true_fails_closed_without_ca(self):
         with self.assertRaises(OSError):
             pikvm_client._load_ssl_context(True, "missing-ca.der")
+
+    def test_verify_true_fails_closed_with_empty_ca(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp) / "empty.der"
+            empty.write_bytes(b"")
+            with self.assertRaises(OSError):
+                pikvm_client._load_ssl_context(True, str(empty))
+
+    def test_pikvm_tls_opts_defaults_to_verified(self):
+        for cfg in (types.SimpleNamespace(), types.SimpleNamespace(PIKVM_TLS_VERIFY=None)):
+            client = pikvm_client.PiKVMClient(cfg, "2.0.2")
+            verify, ca_file = client._pikvm_tls_opts()
+            self.assertTrue(verify)
+            self.assertEqual(ca_file, "ca_pikvm.der")
 
     def test_verify_true_requires_a_certificate(self):
         with tempfile.TemporaryDirectory() as tmp:

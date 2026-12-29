@@ -35,6 +35,12 @@ NTP_INTERVAL_MS = 43200000
 NTP_RETRY_MS = 600000
 CONNECT_TIMEOUT_MS = 5000
 RESPONSE_TIMEOUT_MS = 8000
+MAX_HEADER_BYTES = 8192
+WIFI_BACKOFF_MIN_MS = 2000
+WIFI_BACKOFF_MAX_MS = 30000
+WIFI_RECONNECT_AFTER_FAILURES = 10
+WIFI_FORCE_RECONNECT_MIN_MS = 30000
+WIFI_FORCE_RECONNECT_MAX_MS = 300000
 OTA_MAX_ATTEMPTS = 3
 
 
@@ -122,6 +128,8 @@ def _load_ssl_context(verify, ca_file):
             raise OSError("TLS verification enabled but CA file missing: " + str(ca_file))
         with open(ca_file, "rb") as f:
             ca_der = f.read()
+        if not ca_der:
+            raise OSError("TLS verification enabled but CA file is empty: " + str(ca_file))
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.load_verify_locations(cadata=ca_der)
     else:
@@ -138,6 +146,28 @@ def _status_code(header_block):
     return int(parts[1])
 
 
+def _content_length(header_block):
+    """Return Content-Length as a non-negative int, or None if absent."""
+    found = None
+    for raw_line in header_block.split(b"\r\n")[1:]:
+        colon = raw_line.find(b":")
+        if colon == -1:
+            continue
+        if raw_line[:colon].strip().lower() != b"content-length":
+            continue
+        raw_val = raw_line[colon + 1:].strip()
+        if not raw_val:
+            raise ValueError("Invalid Content-Length")
+        for b in raw_val:
+            if b < 48 or b > 57:
+                raise ValueError("Invalid Content-Length")
+        value = int(raw_val)
+        if found is not None and found != value:
+            raise ValueError("Conflicting Content-Length")
+        found = value
+    return found
+
+
 class PiKVMClient:
     """Manages WiFi, NTP, verified TLS, PiKVM API, remote config, OTA, and heartbeats."""
 
@@ -145,8 +175,17 @@ class PiKVMClient:
         self.config = config
         self.version = version
         self.wdt_cb = wdt_cb
-        self.wlan = network.WLAN(network.STA_IF)
+        try:
+            self.wlan = network.WLAN(network.STA_IF)
+        except OSError as e:
+            print("[WIFI] Init error:", e)
+            self.wlan = None
         self.next_ntp_ms = None
+        self._wifi_retry_at_ms = None
+        self._wifi_backoff_ms = 0
+        self._poll_failures = 0
+        self._force_reconnect_at_ms = None
+        self._force_reconnect_backoff_ms = 0
         self.total_ports = getattr(config, "TOTAL_PORTS", 8)
         self.server_ips = self._normalize_server_ips(getattr(config, "SERVER_IPS", {}))
         self.poll_interval_ms = getattr(config, "POLL_INTERVAL_MS", 2000)
@@ -189,39 +228,73 @@ class PiKVMClient:
 
     # --- WiFi & NTP ---
 
-    def ensure_wifi(self, max_attempts=20):
-        """Ensure WiFi is connected, reconnecting automatically if dropped."""
-        if self.wlan.isconnected():
+    def wifi_connected(self):
+        """Return True if WiFi is associated, catching transient radio OSError."""
+        if self.wlan is None:
+            return False
+        try:
+            return bool(self.wlan.isconnected())
+        except OSError as e:
+            print("[WIFI] Status error:", e)
+            return False
+
+    def _schedule_wifi_backoff(self):
+        if self._wifi_backoff_ms <= 0:
+            self._wifi_backoff_ms = WIFI_BACKOFF_MIN_MS
+        else:
+            self._wifi_backoff_ms = min(self._wifi_backoff_ms * 2, WIFI_BACKOFF_MAX_MS)
+        self._wifi_retry_at_ms = time.ticks_add(time.ticks_ms(), self._wifi_backoff_ms)
+
+    def ensure_wifi(self, max_attempts=20, force=False, reconnect=False):
+        """Ensure WiFi is connected, reconnecting with bounded backoff if dropped."""
+        if not reconnect and self.wifi_connected():
+            self._wifi_retry_at_ms = None
+            self._wifi_backoff_ms = 0
             return True
 
-        hostname = getattr(self.config, "HOSTNAME", None)
-        if hostname:
-            try:
-                network.hostname(hostname)
-            except ValueError:
-                pass
+        if not force and self._wifi_retry_at_ms is not None:
+            if time.ticks_diff(self._wifi_retry_at_ms, time.ticks_ms()) > 0:
+                return False
 
-        self.wlan.active(True)
         try:
-            self.wlan.disconnect()
-        except Exception:
-            pass
-        static_ip = getattr(self.config, "STATIC_IP", None)
-        gateway = getattr(self.config, "GATEWAY", None)
-        dns = getattr(self.config, "DNS", gateway)
-        if static_ip and gateway and dns:
-            # Set before connecting: isconnected() stays False until the board has an address.
-            self.wlan.ifconfig((static_ip, getattr(self.config, "SUBNET", "255.255.255.0"), gateway, dns))
-        self.wlan.connect(self.config.WIFI_SSID, self.config.WIFI_PASSWORD)
+            if self.wlan is None:
+                self.wlan = network.WLAN(network.STA_IF)
 
-        for _ in range(max_attempts):
-            _feed(self.wdt_cb)
-            if self.wlan.isconnected():
-                print("[WIFI] Connected:", self.wlan.ifconfig())
-                return True
-            time.sleep_ms(500)
+            hostname = getattr(self.config, "HOSTNAME", None)
+            if hostname:
+                try:
+                    network.hostname(hostname)
+                except (ValueError, OSError):
+                    pass
+
+            self.wlan.active(True)
+            try:
+                self.wlan.disconnect()
+            except Exception:
+                pass
+            static_ip = getattr(self.config, "STATIC_IP", None)
+            gateway = getattr(self.config, "GATEWAY", None)
+            dns = getattr(self.config, "DNS", gateway)
+            if static_ip and gateway and dns:
+                # Set before connecting: isconnected() stays False until the board has an address.
+                self.wlan.ifconfig((static_ip, getattr(self.config, "SUBNET", "255.255.255.0"), gateway, dns))
+            self.wlan.connect(self.config.WIFI_SSID, self.config.WIFI_PASSWORD)
+
+            for _ in range(max_attempts):
+                _feed(self.wdt_cb)
+                if self.wlan.isconnected():
+                    self._wifi_retry_at_ms = None
+                    self._wifi_backoff_ms = 0
+                    print("[WIFI] Connected:", self.wlan.ifconfig())
+                    return True
+                time.sleep_ms(500)
+        except OSError as e:
+            print("[WIFI] Error:", e)
+            self._schedule_wifi_backoff()
+            return False
 
         print("[WIFI] Connection failed")
+        self._schedule_wifi_backoff()
         return False
 
     def sync_ntp(self, force=False):
@@ -320,6 +393,54 @@ class PiKVMClient:
                 _wait(sock, select.POLLIN)
         return data
 
+    def _read_headers(self, sock):
+        """Read HTTP headers until CRLFCRLF within RESPONSE_TIMEOUT_MS."""
+        buf = b""
+        start = time.ticks_ms()
+        while True:
+            sep = buf.find(b"\r\n\r\n")
+            if sep != -1:
+                if sep > MAX_HEADER_BYTES:
+                    return None, None
+                return buf[:sep], buf[sep + 4:]
+            if len(buf) > MAX_HEADER_BYTES:
+                return None, None
+            _feed(self.wdt_cb)
+            chunk = sock.read(512)
+            if chunk:
+                buf += chunk
+            elif chunk is not None:
+                return None, None
+            elif time.ticks_diff(time.ticks_ms(), start) >= RESPONSE_TIMEOUT_MS:
+                raise OSError(errno.ETIMEDOUT)
+            else:
+                _wait(sock, select.POLLIN)
+
+    def _read_body(self, sock, body_start, content_length, on_chunk):
+        """Stream HTTP body into on_chunk, bounded to Content-Length when declared."""
+        if content_length is not None:
+            if len(body_start) > content_length:
+                body_start = body_start[:content_length]
+            if body_start:
+                on_chunk(body_start)
+            remaining = content_length - len(body_start)
+            while remaining > 0:
+                to_read = 1024 if remaining > 1024 else remaining
+                chunk = self._read(sock, to_read)
+                if len(chunk) < to_read:
+                    raise OSError("Truncated response")
+                on_chunk(chunk)
+                remaining -= len(chunk)
+            return
+
+        if body_start:
+            on_chunk(body_start)
+        while True:
+            chunk = self._read(sock, 1024)
+            if not chunk:
+                break
+            on_chunk(chunk)
+
     def http_request(self, method, url, headers=None, verify=True, ca_file=None):
         """Perform an HTTP/1.0 request. Returns (status_code, body_bytes) or (None, None)."""
         scheme, host, port, path = _parse_url(url)
@@ -342,18 +463,17 @@ class PiKVMClient:
             request = ("\r\n".join(req) + "\r\n\r\n").encode("utf-8")
             sock = self._open_socket(scheme, host, port, verify, ca_file, request)
 
-            chunks = []
-            while True:
-                chunk = self._read(sock, 1024)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-
-            raw = b"".join(chunks)
-            sep = raw.find(b"\r\n\r\n")
-            if sep == -1:
+            header_block, body_start = self._read_headers(sock)
+            if header_block is None:
                 return None, None
-            return _status_code(raw[:sep]), raw[sep + 4:]
+            status = _status_code(header_block)
+            content_length = _content_length(header_block)
+            if method == "HEAD" or status in (204, 304):
+                return status, b""
+
+            chunks = []
+            self._read_body(sock, body_start, content_length, chunks.append)
+            return status, b"".join(chunks)
         except Exception as e:
             print("[HTTP]", method, host, path, "error:", e)
             return None, None
@@ -382,33 +502,22 @@ class PiKVMClient:
             ) % (path, host, self.version)
             sock = self._open_socket(scheme, host, port, verify, ca_file, req.encode("utf-8"))
 
-            buf = b""
-            while b"\r\n\r\n" not in buf:
-                chunk = self._read(sock, 512)
-                if not chunk:
-                    return False
-                buf += chunk
-                if len(buf) > 8192:
-                    return False
-
-            sep = buf.find(b"\r\n\r\n")
-            status = _status_code(buf[:sep])
+            header_block, body_start = self._read_headers(sock)
+            if header_block is None:
+                return False
+            status = _status_code(header_block)
             if status != 200:
                 print("[OTA] HTTP", status, "for", url)
                 return False
+            content_length = _content_length(header_block)
 
-            body_start = buf[sep + 4:]
             h = hashlib.sha256()
             with open(dest_path, "wb") as f:
-                if body_start:
-                    f.write(body_start)
-                    h.update(body_start)
-                while True:
-                    chunk = self._read(sock, 1024)
-                    if not chunk:
-                        break
+                def write_chunk(chunk):
                     f.write(chunk)
                     h.update(chunk)
+
+                self._read_body(sock, body_start, content_length, write_chunk)
 
             digest = ubinascii.hexlify(h.digest()).decode("utf-8")
             if digest != expected_sha256.lower():
@@ -443,8 +552,28 @@ class PiKVMClient:
 
     def _pikvm_tls_opts(self):
         verify = getattr(self.config, "PIKVM_TLS_VERIFY", True)
+        if verify is None:
+            verify = True
         ca_file = getattr(self.config, "PIKVM_CA_FILE", "ca_pikvm.der")
-        return verify, ca_file
+        return bool(verify), ca_file
+
+    def _record_poll_failure(self):
+        self._poll_failures += 1
+        if self._poll_failures < WIFI_RECONNECT_AFTER_FAILURES:
+            return
+        if not (hasattr(self.config, "WIFI_SSID") and hasattr(self.config, "WIFI_PASSWORD")):
+            return
+        now = time.ticks_ms()
+        if self._force_reconnect_at_ms is not None and time.ticks_diff(self._force_reconnect_at_ms, now) > 0:
+            return
+        self._poll_failures = 0
+        if self._force_reconnect_backoff_ms <= 0:
+            self._force_reconnect_backoff_ms = WIFI_FORCE_RECONNECT_MIN_MS
+        else:
+            self._force_reconnect_backoff_ms = min(self._force_reconnect_backoff_ms * 2, WIFI_FORCE_RECONNECT_MAX_MS)
+        self._force_reconnect_at_ms = time.ticks_add(now, self._force_reconnect_backoff_ms)
+        print("[WIFI] Persistent poll failures; reconnecting WiFi")
+        self.ensure_wifi(reconnect=True)
 
     def poll_pikvm(self):
         """Poll PiKVM /api/switch. Returns (port, name, total_ports, ping_ms) or (None, None, total_ports, None)."""
@@ -458,7 +587,17 @@ class PiKVMClient:
         ping_ms = time.ticks_diff(time.ticks_ms(), t0)
 
         if status != 200 or not body:
+            if status is None:
+                self._record_poll_failure()
+            else:
+                self._poll_failures = 0
+                self._force_reconnect_backoff_ms = 0
+                self._force_reconnect_at_ms = None
             return None, None, self.total_ports, None
+
+        self._poll_failures = 0
+        self._force_reconnect_backoff_ms = 0
+        self._force_reconnect_at_ms = None
 
         try:
             data = json.loads(body.decode("utf-8"))
